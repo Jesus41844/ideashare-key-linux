@@ -1,0 +1,29 @@
+{
+  "schemaVersion": 1,
+  "id": "ideashare.key",
+  "name": "IdeaShare Key",
+  "version": "1.0.0",
+  "author": "Jesus De Gracia",
+  "license": "MIT",
+  "description": "Estado de la Huawei IdeaShare Key en la barra: llave conectada, proyección activa, pantalla, resolución y FPS.",
+  "kinds": ["bar-widget"],
+  "entryPoints": {
+    "barWidget": "Panel.qml"
+  },
+  "barWidget": {
+    "displayName": "IdeaShare Key",
+    "description": "Aparece solo cuando la llave está conectada o la app abierta. Clic: panel · clic derecho: abrir/cerrar app · clic central: cambiar de pantalla.",
+    "category": "Devices",
+    "aliases": ["ideashare", "projector", "cast"],
+    "allowMultiple": false,
+    "defaultSection": "right",
+    "defaults": {
+      "refreshIntervalSec": 2,
+      "alwaysShow": false
+    },
+    "schema": [
+      { "key": "refreshIntervalSec", "type": "integer", "label": "Intervalo de actualización (segundos)", "min": 1, "max": 30, "step": 1, "defaultValue": 2 },
+      { "key": "alwaysShow", "type": "boolean", "label": "Mostrar siempre", "defaultValue": false, "description": "Mantiene el icono en la barra aunque la llave no esté conectada." }
+    ]
+  }
+}

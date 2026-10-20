@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=IdeaShare Key
+GenericName=Proyección inalámbrica
+Comment=Proyecta la pantalla a un Huawei IdeaHub con la IdeaShare Key
+Exec=ideashare open
+Icon=ideashare-key
+Terminal=false
+Categories=Office;Presentation;Network;
+Keywords=ideashare;ideahub;huawei;cast;proyectar;projector;
+StartupNotify=false

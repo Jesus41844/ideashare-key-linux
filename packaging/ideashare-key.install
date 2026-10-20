@@ -1,0 +1,34 @@
+_rvrs=/opt/apps/com.huawei.ideasharekeyapp/files/bin/IdeaShareKeyAppRvrsCtl
+
+_setup() {
+  # Necesario para que RvrsCtl cree la pantalla táctil virtual en /dev/uinput
+  setcap cap_dac_override+ep "$_rvrs"
+  udevadm control --reload-rules
+  udevadm trigger --subsystem-match=usb --attr-match=idVendor=12d1
+  systemctl enable com.huawei.ideasharekey.sleep.service >/dev/null 2>&1 || true
+}
+
+post_install() {
+  _setup
+  echo ">> Abre la app con:              ideashare   (o desde el lanzador: IdeaShare Key)"
+  echo ">> Revisa tu sistema con:        ideashare doctor"
+  echo ">> Widget para la barra Omarchy: ideashare omarchy install"
+  echo ">> Abrir la app al pulsar el botón de la llave (opcional):"
+  echo "     systemctl --user enable --now com.huawei.ideasharekey.hid.service"
+}
+
+post_upgrade() {
+  _setup
+}
+
+pre_remove() {
+  killall -s SIGTERM IdeaShareKeyApp IdeaShareKeyService 2>/dev/null || true
+  systemctl --global disable com.huawei.ideasharekey.hid.service >/dev/null 2>&1 || true
+  systemctl disable com.huawei.ideasharekey.sleep.service >/dev/null 2>&1 || true
+}
+
+post_remove() {
+  rm -rf /tmp/.ideasharekey_socket /tmp/.ideasharekey_socket_* 2>/dev/null || true
+  echo ">> Tu configuración en ~/.config/com.huawei.ideasharekeyapp no se borró."
+  echo ">> Si activaste el widget de Omarchy, quítalo con: rm -rf ~/.config/omarchy/plugins/ideashare.key"
+}

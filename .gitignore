@@ -1,0 +1,15 @@
+# Software de Huawei: nunca va al repositorio
+*.deb
+
+# makepkg
+/capture/*-protocol.c
+/capture/*-client-protocol.h
+/capture/ideashare-capture
+/capture/ideashare-preload.so
+/pkg/
+/src/
+/repo/
+/deb/
+/data/
+*.pkg.tar.*
+*.png

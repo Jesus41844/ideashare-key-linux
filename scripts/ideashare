@@ -1,0 +1,262 @@
+#!/bin/bash
+# ideashare: control de la Huawei IdeaShare Key en Linux.
+# Parte de ideashare-key-linux (MIT). No está afiliado a Huawei.
+
+set -uo pipefail
+
+APP_DIR=/opt/apps/com.huawei.ideasharekeyapp/files
+LIB_DIR=${IDEASHARE_LIB_DIR:-/usr/lib/ideashare-key}
+SHARE_DIR=${IDEASHARE_SHARE_DIR:-/usr/share/ideashare-key}
+RUNTIME=${XDG_RUNTIME_DIR:-/tmp}
+STATUS_FILE=$RUNTIME/ideashare-status.json
+OUTPUT_FILE=$RUNTIME/ideashare-output
+PLUGIN_ID=ideashare.key
+PLUGIN_DIR=$HOME/.config/omarchy/plugins/$PLUGIN_ID
+
+usage() {
+  cat <<'EOF'
+Uso: ideashare [comando]
+
+  open                 Abre la app de IdeaShare (por defecto)
+  close                Cierra la app
+  toggle               Abre o cierra la app
+  status [--json|--waybar]
+                       Estado de la llave, la app y la proyección
+  output [auto|NOMBRE] Muestra o elige la pantalla a proyectar
+  outputs [--json]     Lista las pantallas disponibles
+  doctor               Revisa si este sistema puede proyectar
+  omarchy install      Añade el widget a la barra de Omarchy
+  omarchy remove       Quita el widget de la barra de Omarchy
+EOF
+}
+
+# --- detección ---------------------------------------------------------------
+
+# Modo de la llave: projection (12d1:f001), installer (12d1:f000) o vacío
+key_mode() {
+  local dev vendor product
+  for dev in /sys/bus/usb/devices/*; do
+    [[ -r $dev/idVendor ]] || continue
+    vendor=$(<"$dev/idVendor")
+    [[ $vendor == 12d1 ]] || continue
+    product=$(<"$dev/idProduct")
+    case $product in
+    f001) echo projection; return ;;
+    f000) echo installer; return ;;
+    esac
+  done
+}
+
+app_running() { pgrep -x IdeaShareKeyApp >/dev/null; }
+
+# Backend de captura que se usará en esta sesión
+capture_backend() {
+  if [[ -n ${WAYLAND_DISPLAY:-} ]]; then
+    if "$LIB_DIR/ideashare-capture" --check 2>/dev/null; then
+      echo wlr-screencopy
+    else
+      echo unsupported
+    fi
+  elif [[ -n ${DISPLAY:-} ]]; then
+    echo x11
+  else
+    echo none
+  fi
+}
+
+json_escape() {
+  local s=${1//\\/\\\\}
+  s=${s//\"/\\\"}
+  printf '%s' "$s"
+}
+
+# Estado de la proyección según ideashare-capture (vale si se actualizó hace <3 s)
+capture_status() {
+  [[ -r $STATUS_FILE ]] || return 1
+  local age=$(( $(date +%s) - $(stat -c %Y "$STATUS_FILE") ))
+  (( age <= 3 )) || return 1
+  cat "$STATUS_FILE"
+}
+
+json_field() { # json_field <json> <campo>
+  local v
+  v=$(printf '%s' "$1" | grep -oE "\"$2\":(\"[^\"]*\"|[0-9]+)" | head -1)
+  v=${v#*:}
+  v=${v#\"}
+  printf '%s' "${v%\"}"
+}
+
+# --- comandos ----------------------------------------------------------------
+
+cmd_open() {
+  if app_running; then
+    echo "La app ya está abierta."
+    return 0
+  fi
+  [[ -x $APP_DIR/bin/ideasharekeyapp.sh ]] || { echo "No está instalado el cliente de Huawei en $APP_DIR" >&2; return 1; }
+  setsid -f bash "$APP_DIR/bin/ideasharekeyapp.sh" >/dev/null 2>&1 </dev/null
+}
+
+cmd_close() {
+  app_running || return 0
+  pkill -TERM -x IdeaShareKeyApp
+}
+
+cmd_toggle() {
+  if app_running; then cmd_close; else cmd_open; fi
+}
+
+cmd_status() {
+  local mode app=false projecting=false cs="" output="" width=0 height=0 fps=0 since=0 forced=""
+  mode=$(key_mode)
+  app_running && app=true
+  if cs=$(capture_status); then
+    [[ $(json_field "$cs" state) == projecting ]] && projecting=true
+    output=$(json_field "$cs" output)
+    width=$(json_field "$cs" width)
+    height=$(json_field "$cs" height)
+    fps=$(json_field "$cs" fps)
+    since=$(json_field "$cs" since)
+  fi
+  [[ -r $OUTPUT_FILE ]] && forced=$(head -c 31 "$OUTPUT_FILE" | tr -d '[:space:]')
+  [[ $forced == auto ]] && forced=""
+  local backend
+  backend=$(capture_backend)
+
+  if [[ ${1:-} == --waybar ]]; then
+    # Módulo custom de waybar: {"text","tooltip","class"}; vacío = oculto
+    local text="" tooltip="" class=""
+    if $projecting; then
+      text="󰄙"; class=projecting
+      tooltip="IdeaShare: proyectando $output (${width}x${height}, $fps fps)"
+    elif [[ -n $mode ]] || $app; then
+      text="󰄘"; class=$([[ -n $mode ]] && $app && echo ready || echo idle)
+      tooltip="IdeaShare: llave $([[ -n $mode ]] && echo conectada || echo desconectada), app $($app && echo abierta || echo cerrada)"
+    fi
+    printf '{"text":"%s","tooltip":"%s","class":"%s"}\n' "$text" "$(json_escape "$tooltip")" "$class"
+    return
+  fi
+
+  if [[ ${1:-} == --json ]]; then
+    printf '{"key":%s,"keyMode":"%s","app":%s,"projecting":%s,"output":"%s","width":%s,"height":%s,"fps":%s,"since":%s,"forcedOutput":"%s","backend":"%s"}\n' \
+      "$([[ -n $mode ]] && echo true || echo false)" "$mode" "$app" "$projecting" \
+      "$(json_escape "$output")" "${width:-0}" "${height:-0}" "${fps:-0}" "${since:-0}" \
+      "$(json_escape "$forced")" "$backend"
+    return
+  fi
+
+  case $mode in
+  projection) echo "Llave:      conectada" ;;
+  installer) echo "Llave:      conectada (arrancando, modo instalador)" ;;
+  *) echo "Llave:      no conectada" ;;
+  esac
+  $app && echo "App:        abierta" || echo "App:        cerrada"
+  if $projecting; then
+    echo "Proyección: activa desde $(date -d "@$since" +%H:%M)"
+    echo "Pantalla:   $output (${width}x${height}, $fps fps)"
+  else
+    echo "Proyección: inactiva"
+  fi
+  echo "Pantalla elegida: ${forced:-automática}"
+  echo "Captura:    $backend"
+}
+
+cmd_outputs() {
+  local list
+  list=$("$LIB_DIR/ideashare-capture" --list-outputs 2>/dev/null) || list=""
+  if [[ ${1:-} == --json ]]; then
+    local first=1 name w h x y
+    printf '['
+    while read -r name w h x y; do
+      [[ -n $name ]] || continue
+      (( first )) || printf ','
+      first=0
+      printf '{"name":"%s","width":%s,"height":%s,"x":%s,"y":%s}' "$(json_escape "$name")" "$w" "$h" "$x" "$y"
+    done <<<"$list"
+    printf ']\n'
+  else
+    printf '%s\n' "$list"
+  fi
+}
+
+cmd_output() {
+  if (( $# == 0 )); then
+    local cur=""
+    [[ -r $OUTPUT_FILE ]] && cur=$(tr -d '[:space:]' <"$OUTPUT_FILE")
+    echo "${cur:-auto}"
+    return
+  fi
+  if [[ $1 == auto ]]; then
+    rm -f "$OUTPUT_FILE"
+    echo "Pantalla a proyectar: automática"
+    return
+  fi
+  if ! cmd_outputs | awk '{print $1}' | grep -qxF -- "$1"; then
+    echo "No existe la pantalla '$1'. Disponibles:" >&2
+    cmd_outputs | awk '{print "  " $1}' >&2
+    return 1
+  fi
+  printf '%s\n' "$1" >"$OUTPUT_FILE"
+  echo "Pantalla a proyectar: $1"
+}
+
+cmd_doctor() {
+  local ok=1
+  check() { if eval "$2"; then echo "  ✓ $1"; else echo "  ✗ $1${3:+ — $3}"; ok=0; fi; }
+  echo "IdeaShare Key — diagnóstico"
+  check "cliente de Huawei instalado" "[[ -x $APP_DIR/bin/IdeaShareKeyApp ]]" "instala el paquete ideashare-key-bin"
+  check "llave conectada" "[[ -n \$(key_mode) ]]" "conéctala por USB"
+  check "acceso USB a la llave (uaccess)" "[[ -z \$(key_mode) ]] || find /dev/bus/usb -type c -writable 2>/dev/null | grep -q ." "cierra sesión y vuelve a entrar tras instalar"
+  check "permiso de RvrsCtl (pantalla táctil inversa)" "getcap $APP_DIR/bin/IdeaShareKeyAppRvrsCtl 2>/dev/null | grep -q cap_dac_override" "reinstala el paquete"
+  check "XWayland o X11 disponible" "[[ -n \${DISPLAY:-} ]]" "la app de Huawei necesita X11/XWayland"
+  local backend
+  backend=$(capture_backend)
+  case $backend in
+  wlr-screencopy) echo "  ✓ captura de pantalla: wlr-screencopy (Wayland)" ;;
+  x11) echo "  ✓ captura de pantalla: X11 nativo (sesión X11)" ;;
+  unsupported)
+    echo "  ✗ captura de pantalla: este compositor no ofrece wlr-screencopy"
+    echo "    (GNOME y KDE Plasma en Wayland aún no están soportados; usa una sesión X11)"
+    ok=0
+    ;;
+  *) echo "  ✗ captura de pantalla: no hay sesión gráfica"; ok=0 ;;
+  esac
+  (( ok )) && echo "Todo listo." || return 1
+}
+
+cmd_omarchy() {
+  case ${1:-} in
+  install)
+    command -v omarchy-shell >/dev/null || { echo "Esto no parece Omarchy (falta omarchy-shell)." >&2; return 1; }
+    mkdir -p "$(dirname "$PLUGIN_DIR")"
+    rm -rf "$PLUGIN_DIR"
+    cp -r "$SHARE_DIR/omarchy" "$PLUGIN_DIR"
+    omarchy-shell shell rescanPlugins >/dev/null 2>&1 || true
+    omarchy plugin enable "$PLUGIN_ID" --section right
+    echo "Widget añadido a la barra. Muévelo con: omarchy bar move $PLUGIN_ID --section <left|center|right>"
+    ;;
+  remove)
+    omarchy plugin disable "$PLUGIN_ID" 2>/dev/null || true
+    rm -rf "$PLUGIN_DIR"
+    omarchy-shell shell rescanPlugins >/dev/null 2>&1 || true
+    echo "Widget quitado."
+    ;;
+  *)
+    echo "Uso: ideashare omarchy install|remove" >&2
+    return 1
+    ;;
+  esac
+}
+
+case ${1:-open} in
+open) cmd_open ;;
+close) cmd_close ;;
+toggle) cmd_toggle ;;
+status) shift; cmd_status "$@" ;;
+outputs) shift; cmd_outputs "$@" ;;
+output) shift; cmd_output "$@" ;;
+doctor) cmd_doctor ;;
+omarchy) shift; cmd_omarchy "$@" ;;
+-h | --help | help) usage ;;
+*) usage >&2; exit 1 ;;
+esac

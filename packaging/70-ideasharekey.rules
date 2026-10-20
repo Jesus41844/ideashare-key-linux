@@ -1,0 +1,4 @@
+# Huawei IdeaShare Key: f000 = modo instalador (CD), f001 = modo proyección/altavoz
+SUBSYSTEM=="usb", ATTRS{idVendor}=="12d1", ATTRS{idProduct}=="f000", TAG+="uaccess"
+SUBSYSTEM=="usb", ATTRS{idVendor}=="12d1", ATTRS{idProduct}=="f001", TAG+="uaccess"
+SUBSYSTEM=="hidraw", ATTRS{idVendor}=="12d1", ATTRS{idProduct}=="f00[01]", TAG+="uaccess"
