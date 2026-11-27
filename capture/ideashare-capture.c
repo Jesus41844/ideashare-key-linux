@@ -27,6 +27,7 @@
 #include <time.h>
 #include <unistd.h>
 
+#include <X11/extensions/Xrandr.h>
 #include <wayland-client.h>
 #include "wlr-screencopy-unstable-v1-client-protocol.h"
 #include "xdg-output-unstable-v1-client-protocol.h"
@@ -41,14 +42,16 @@ struct output {
     struct zxdg_output_v1 *xdg;
     uint32_t global_name;
     char name[32];
-    int32_t x, y, w, h;
+    int32_t x, y, w, h;         /* en el compositor (xdg-output) */
+    int32_t xx, xy, xw, xh;     /* en X11, que es lo que pide la app; xw 0 = sin dato */
 };
 
 static struct wl_display *display;
 static struct wl_shm *shm;
 static struct zwlr_screencopy_manager_v1 *screencopy;
 static struct zxdg_output_manager_v1 *xdg_output_mgr;
-static struct output outputs[MAX_OUTPUTS];
+/* Punteros: los listeners guardan la dirección de cada salida */
+static struct output *outputs[MAX_OUTPUTS];
 static int n_outputs;
 
 static struct isf_header *hdr;
@@ -147,6 +150,37 @@ static void attach_xdg_output(struct output *out)
     zxdg_output_v1_add_listener(out->xdg, &xdg_output_listener, out);
 }
 
+/* La app calcula el área a capturar con la disposición de XWayland, que no siempre
+ * coincide con la del compositor: se lee de XRandR y se cruza por nombre. */
+static void read_x_geometry(void)
+{
+    /* Conexión corta: si XWayland se reinicia, el capturador no muere con él */
+    Display *dpy = XOpenDisplay(NULL);
+    if (!dpy)
+        return;
+    int n = 0;
+    XRRMonitorInfo *mon = XRRGetMonitors(dpy, DefaultRootWindow(dpy), True, &n);
+    for (int i = 0; i < n_outputs; i++)
+        outputs[i]->xw = 0;
+    for (int m = 0; mon && m < n; m++) {
+        char *name = XGetAtomName(dpy, mon[m].name);
+        for (int i = 0; name && i < n_outputs; i++) {
+            struct output *o = outputs[i];
+            if (strcmp(o->name, name) != 0)
+                continue;
+            o->xx = mon[m].x;
+            o->xy = mon[m].y;
+            o->xw = mon[m].width;
+            o->xh = mon[m].height;
+        }
+        if (name)
+            XFree(name);
+    }
+    if (mon)
+        XRRFreeMonitors(mon);
+    XCloseDisplay(dpy);
+}
+
 /* --- registro --- */
 static void registry_global(void *data, struct wl_registry *reg, uint32_t name,
                             const char *iface, uint32_t version)
@@ -161,10 +195,12 @@ static void registry_global(void *data, struct wl_registry *reg, uint32_t name,
         xdg_output_mgr = wl_registry_bind(reg, name, &zxdg_output_manager_v1_interface,
                                           version < 2 ? version : 2);
         for (int i = 0; i < n_outputs; i++)
-            attach_xdg_output(&outputs[i]);
+            attach_xdg_output(outputs[i]);
     } else if (strcmp(iface, wl_output_interface.name) == 0 && n_outputs < MAX_OUTPUTS) {
-        struct output *out = &outputs[n_outputs++];
-        memset(out, 0, sizeof(*out));
+        struct output *out = calloc(1, sizeof(*out));
+        if (!out)
+            return;
+        outputs[n_outputs++] = out;
         out->global_name = name;
         out->wl = wl_registry_bind(reg, name, &wl_output_interface, 1);
         attach_xdg_output(out);
@@ -176,14 +212,16 @@ static void registry_global_remove(void *data, struct wl_registry *reg, uint32_t
     (void)data;
     (void)reg;
     for (int i = 0; i < n_outputs; i++) {
-        if (outputs[i].global_name != name)
+        struct output *out = outputs[i];
+        if (out->global_name != name)
             continue;
-        if (outputs[i].xdg)
-            zxdg_output_v1_destroy(outputs[i].xdg);
-        wl_output_destroy(outputs[i].wl);
-        if (stats.last_output == &outputs[i])
+        if (out->xdg)
+            zxdg_output_v1_destroy(out->xdg);
+        wl_output_destroy(out->wl);
+        if (stats.last_output == out)
             stats.last_output = NULL;
         outputs[i] = outputs[--n_outputs];
+        free(out);
         return;
     }
 }
@@ -281,24 +319,20 @@ static bool ensure_buffer(void)
     return true;
 }
 
-/* Pantalla elegida por el usuario si existe; si no, la que contiene el punto pedido */
-static struct output *pick_output(int32_t x, int32_t y, bool *forced)
+/* Pantalla elegida por el usuario si existe; si no, la que contiene el punto X11 pedido */
+static struct output *pick_output(int32_t x, int32_t y)
 {
-    *forced = false;
     if (forced_name[0]) {
-        for (int i = 0; i < n_outputs; i++) {
-            if (strcmp(outputs[i].name, forced_name) == 0) {
-                *forced = true;
-                return &outputs[i];
-            }
-        }
+        for (int i = 0; i < n_outputs; i++)
+            if (strcmp(outputs[i]->name, forced_name) == 0)
+                return outputs[i];
     }
     for (int i = 0; i < n_outputs; i++) {
-        struct output *o = &outputs[i];
-        if (x >= o->x && y >= o->y && x < o->x + o->w && y < o->y + o->h)
+        struct output *o = outputs[i];
+        if (o->xw && x >= o->xx && y >= o->xy && x < o->xx + o->xw && y < o->xy + o->xh)
             return o;
     }
-    return n_outputs ? &outputs[0] : NULL;
+    return n_outputs ? outputs[0] : NULL;
 }
 
 static void read_forced_output(void)
@@ -316,17 +350,20 @@ static void read_forced_output(void)
         forced_name[0] = 0;
 }
 
-/* Copia el cuadro al archivo compartido, convirtiendo a BGRX si hace falta */
-static void publish_frame(const struct output *out, bool forced)
+/* Copia el cuadro al archivo compartido, convirtiendo a BGRX si hace falta.
+ * shortcut: no rota; Hyprland ya entrega las pantallas giradas derechas. Si en otro
+ * compositor salen giradas, aplicar aquí la transformación de wl_output. */
+static void publish_frame(void)
 {
-    uint32_t w = buf.width < ISF_MAX_W ? buf.width : ISF_MAX_W;
-    uint32_t h = buf.height < ISF_MAX_H ? buf.height : ISF_MAX_H;
+    uint32_t w = buf.width, h = buf.height;
     uint32_t dst_stride = w * 4;
+    if ((uint64_t)dst_stride * h > ISF_DATA_SIZE)
+        h = ISF_DATA_SIZE / dst_stride;
     bool swap_rb = buf.format == WL_SHM_FORMAT_ABGR8888 || buf.format == WL_SHM_FORMAT_XBGR8888;
 
     __atomic_add_fetch(&hdr->seq, 1, __ATOMIC_ACQ_REL); /* impar: escribiendo */
     for (uint32_t row = 0; row < h; row++) {
-        uint32_t src_row = cur.y_invert ? h - 1 - row : row;
+        uint32_t src_row = cur.y_invert ? buf.height - 1 - row : row;
         const uint8_t *src = (const uint8_t *)buf.data + (size_t)src_row * buf.stride;
         uint8_t *dst = shared_data + (size_t)row * dst_stride;
         if (!swap_rb) {
@@ -340,15 +377,9 @@ static void publish_frame(const struct output *out, bool forced)
             }
         }
     }
-    hdr->out_x = out->x;
-    hdr->out_y = out->y;
     hdr->width = w;
     hdr->height = h;
     hdr->stride = dst_stride;
-    hdr->forced = forced;
-    hdr->logical_w = out->w;
-    hdr->logical_h = out->h;
-    snprintf(hdr->out_name, sizeof(hdr->out_name), "%s", out->name);
     __atomic_add_fetch(&hdr->seq, 1, __ATOMIC_ACQ_REL); /* par: listo */
 }
 
@@ -358,7 +389,7 @@ static bool format_supported(uint32_t f)
            f == WL_SHM_FORMAT_XBGR8888 || f == WL_SHM_FORMAT_ABGR8888;
 }
 
-static bool capture_once(struct output *out, bool forced)
+static bool capture_once(struct output *out)
 {
     memset(&cur, 0, sizeof(cur));
     struct zwlr_screencopy_frame_v1 *frame =
@@ -386,7 +417,7 @@ static bool capture_once(struct output *out, bool forced)
             goto fail;
     }
     if (cur.ready)
-        publish_frame(out, forced);
+        publish_frame();
     zwlr_screencopy_frame_v1_destroy(frame);
     return cur.ready;
 
@@ -434,8 +465,8 @@ static bool connect_wayland(void)
 static int list_outputs(void)
 {
     for (int i = 0; i < n_outputs; i++)
-        printf("%s %d %d %d %d\n", outputs[i].name[0] ? outputs[i].name : "?",
-               outputs[i].w, outputs[i].h, outputs[i].x, outputs[i].y);
+        printf("%s %d %d %d %d\n", outputs[i]->name[0] ? outputs[i]->name : "?",
+               outputs[i]->w, outputs[i]->h, outputs[i]->x, outputs[i]->y);
     return 0;
 }
 
@@ -487,6 +518,13 @@ int main(int argc, char **argv)
     write_status(false);
 
     while (running) {
+        /* Capturar una pantalla recién desconectada es un error fatal de protocolo:
+         * empezar de nuevo, sobre el mismo archivo que ya tiene mapeado el preload */
+        if (wl_display_get_error(display)) {
+            sleep_ms(500);
+            execv("/proc/self/exe", argv);
+            break;
+        }
         uint64_t t = now_ms();
         uint64_t hb = hdr->heartbeat_ms;
         bool projecting = hb != 0 && t - hb <= IDLE_AFTER_MS;
@@ -497,6 +535,7 @@ int main(int argc, char **argv)
 
         if (t - last_tick >= 1000) {
             read_forced_output();
+            read_x_geometry();
             stats.fps = stats.frames_this_second;
             stats.frames_this_second = 0;
             write_status(projecting);
@@ -513,9 +552,8 @@ int main(int argc, char **argv)
             continue;
         }
 
-        bool forced;
-        struct output *out = pick_output(hdr->want_x, hdr->want_y, &forced);
-        if (out && capture_once(out, forced)) {
+        struct output *out = pick_output(hdr->want_x, hdr->want_y);
+        if (out && capture_once(out)) {
             stats.frames_this_second++;
             stats.last_output = out;
         } else {

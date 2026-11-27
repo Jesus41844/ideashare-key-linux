@@ -31,6 +31,8 @@ pantalla ──wlr-screencopy──▶ ideashare-capture ──memoria compartid
                                        IdeaHub ◀──Wi-Fi── llave ◀──USB/RTP── H.264 de Huawei
 ```
 
+Las coordenadas que pide la app son las de XWayland, que no siempre coinciden con las del compositor (por ejemplo, si la única pantalla quedó en `1920x312`). El capturador las traduce con XRandR, y el preload ajusta la pantalla elegida al tamaño pedido.
+
 ## Compatibilidad
 
 | Entorno | Estado |
@@ -130,7 +132,9 @@ Clases CSS: `projecting`, `ready` e `idle`. Sin llave ni app, el módulo se ocul
 make -C capture          # compila ideashare-capture y el preload
 make -C capture check    # verifica que el preload no pida glibc > 2.34
 
-# Prueba sin la llave: imita al capturador X11 de la app
+tests/test.sh            # cada pantalla contra grim, sin la llave (grim, imagemagick, xrandr)
+
+# Prueba manual sin la llave: imita al capturador X11 de la app
 gcc -o /tmp/grab-test tests/grab-test.c -lX11 -lXext
 /tmp/grab-test /tmp/sin.ppm                    # en Wayland falla, igual que la app
 capture/ideashare-capture &
@@ -144,7 +148,8 @@ Logs del cliente de Huawei: `~/.log/com.huawei.ideasharekeyapp/logout/`. Busca `
 - Backend por **xdg-desktop-portal + PipeWire** para KDE Plasma y GNOME en Wayland.
 - Empaquetar el `.deb` **arm64**.
 - Mapear la **pantalla táctil inversa** al monitor correcto en Wayland (el script de Huawei solo lo hace en X11).
-- Sin probar: compositores wlroots distintos de Hyprland, sesiones X11 y monitores con escala distinta de 1.
+- Sin probar: compositores wlroots distintos de Hyprland, sesiones X11, y varias pantallas o escala ≠ 1 frente a un IdeaHub (solo con monitores virtuales).
+- Pantallas giradas: no se rota la imagen porque Hyprland ya la entrega derecha; en otros compositores puede salir girada. En Hyprland, cambiar **solo** la rotación con la sesión abierta puede recortar la imagen hasta reconectar la pantalla.
 
 ## Licencia
 

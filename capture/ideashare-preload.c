@@ -98,9 +98,8 @@ static int is_root(Display *dpy, Drawable d)
     return root_fn && d == root_fn(dpy);
 }
 
-/* Escala el cuadro completo (fw×fh) a w×h por vecino más cercano, conservando
- * la proporción: lo que sobra queda en negro. Se usa cuando el usuario eligió
- * una pantalla cuyo tamaño no coincide con el que pide la app. */
+/* Ajusta el cuadro completo (fw×fh) a w×h, por vecino más cercano y conservando
+ * la proporción: lo que sobra queda en negro. */
 static void scale_frame(char *dst, int dst_stride, int w, int h, int fw, int fh, int fs)
 {
     long long sw = w, sh = (long long)fh * w / fw;
@@ -118,6 +117,10 @@ static void scale_frame(char *dst, int dst_stride, int w, int h, int fw, int fh,
             continue;
         }
         const uint32_t *s = (const uint32_t *)(frame_data + (size_t)(r * fh / sh) * fs);
+        if (fw == w && fh == h) {
+            memcpy(d, s, (size_t)w * 4);
+            continue;
+        }
         for (int col = 0; col < w; col++) {
             int c = col - ox;
             d[col] = (c < 0 || c >= sw) ? 0 : s[c * fw / sw];
@@ -125,8 +128,9 @@ static void scale_frame(char *dst, int dst_stride, int w, int h, int fw, int fh,
     }
 }
 
-/* Copia el rectángulo (x,y,w,h) del escritorio a dst (BGRX, 32 bpp). Lo que no
- * cae dentro de la salida capturada queda en negro. */
+/* Llena dst (w×h, BGRX) con la pantalla que contiene el punto (x,y). El capturador
+ * elige la pantalla; aquí solo se ajusta su tamaño, así que un desfase de
+ * coordenadas nunca deja la imagen en negro. */
 static void fill_rect(char *dst, int dst_stride, int x, int y, int w, int h)
 {
     hdr->want_x = x;
@@ -146,45 +150,13 @@ static void fill_rect(char *dst, int dst_stride, int x, int y, int w, int h)
             usleep(1000);
             continue;
         }
-        int ox = hdr->out_x, oy = hdr->out_y;
         int fw = (int)hdr->width, fh = (int)hdr->height, fs = (int)hdr->stride;
-        /* Escala ≠ 1: el cuadro viene en píxeles físicos y x,y en lógicos */
-        int scaled_output = hdr->logical_w > 0 && hdr->logical_w != fw;
-        if ((hdr->forced || scaled_output) && fw > 0 && fh > 0 && (fw != w || fh != h)) {
-            scale_frame(dst, dst_stride, w, h, fw, fh, fs);
-            if (__atomic_load_n(&hdr->seq, __ATOMIC_ACQUIRE) == s1)
-                return;
-            continue;
+        if (fw <= 0 || fh <= 0) { /* todavía no hay ningún cuadro */
+            for (int row = 0; row < h; row++)
+                memset(dst + (size_t)row * dst_stride, 0, (size_t)w * 4);
+            return;
         }
-        if (hdr->forced) {
-            /* Mismo tamaño: copiar la pantalla elegida tal cual, sin importar x,y */
-            ox = x;
-            oy = y;
-        }
-        for (int row = 0; row < h; row++) {
-            char *d = dst + (size_t)row * dst_stride;
-            int sy = y + row - oy;
-            if (sy < 0 || sy >= fh || fw <= 0) {
-                memset(d, 0, (size_t)w * 4);
-                continue;
-            }
-            int sx = x - ox, lead = 0, n = w;
-            if (sx < 0) {
-                lead = -sx;
-                sx = 0;
-                n -= lead;
-            }
-            if (sx + n > fw)
-                n = fw - sx;
-            if (n < 0)
-                n = 0;
-            if (lead > w)
-                lead = w;
-            memset(d, 0, (size_t)lead * 4);
-            memcpy(d + (size_t)lead * 4, frame_data + (size_t)sy * fs + (size_t)sx * 4, (size_t)n * 4);
-            if (lead + n < w)
-                memset(d + (size_t)(lead + n) * 4, 0, (size_t)(w - lead - n) * 4);
-        }
+        scale_frame(dst, dst_stride, w, h, fw, fh, fs);
         if (__atomic_load_n(&hdr->seq, __ATOMIC_ACQUIRE) == s1)
             return;
     }

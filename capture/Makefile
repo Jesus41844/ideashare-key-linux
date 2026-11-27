@@ -24,7 +24,7 @@ xdg-output-unstable-v1-protocol.c: $(XDG_OUTPUT_XML)
 ideashare-capture: ideashare-capture.c ideashare-frame.h $(PROTO_GEN)
 	$(CC) $(CAPTURE_CFLAGS) -o $@ ideashare-capture.c \
 		wlr-screencopy-unstable-v1-protocol.c xdg-output-unstable-v1-protocol.c \
-		$(LDFLAGS) $$(pkg-config --cflags --libs wayland-client)
+		$(LDFLAGS) $$(pkg-config --cflags --libs wayland-client x11 xrandr)
 
 ideashare-preload.so: ideashare-preload.c ideashare-frame.h
 	$(CC) $(PRELOAD_CFLAGS) -shared -o $@ ideashare-preload.c -Wl,-z,now

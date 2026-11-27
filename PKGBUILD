@@ -8,13 +8,13 @@
 # su CD con el .deb) o copia el .deb junto a este PKGBUILD, y ejecuta makepkg -si.
 pkgname=ideashare-key-bin
 pkgver=7.06.1.01
-pkgrel=3
+pkgrel=4
 pkgdesc="Huawei IdeaShare Key en Linux: cliente oficial reempaquetado, captura en Wayland y widget para Omarchy"
 arch=('x86_64')
 url="https://github.com/Jesus41844/ideashare-key-linux"
 license=('MIT' 'LicenseRef-Huawei-EULA')
-depends=('wayland' 'xorg-xwayland' 'libcap' 'psmisc' 'libnotify')
-makedepends=('wayland-protocols' 'libx11' 'libxext' 'python')
+depends=('wayland' 'libx11' 'libxrandr' 'xorg-xwayland' 'libcap' 'psmisc' 'libnotify')
+makedepends=('wayland-protocols' 'libx11' 'libxrandr' 'libxext' 'python')
 optdepends=('xorg-xinput: mapear la pantalla táctil inversa en sesiones X11'
             'xorg-xrandr: mapear la pantalla táctil inversa en sesiones X11')
 options=('!strip' '!debug')
