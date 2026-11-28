@@ -1,10 +1,19 @@
 # ideashare-key-linux
 
+[![Licencia: MIT](https://img.shields.io/badge/licencia-MIT-blue.svg)](LICENSE) ![Plataforma: Arch Linux](https://img.shields.io/badge/plataforma-Arch%20Linux-1793d1?logo=archlinux&logoColor=white) ![Wayland](https://img.shields.io/badge/Wayland-wlr--screencopy-green)
+
+**Español** · [English](README.en.md)
+
 Proyecta la pantalla de tu laptop con Linux en una pizarra **Huawei IdeaHub** usando la llave USB **Huawei IdeaShare Key**. Funciona en Arch Linux y sus derivadas, también con **Wayland** (Hyprland, Omarchy…), donde el programa oficial de Huawei solo envía una pantalla negra.
 
 > *English summary:* makes the Huawei IdeaShare Key (USB `12d1:f001`) work on Arch-based distros, including Wayland compositors with `wlr-screencopy` (Hyprland, Sway, niri…), where Huawei's own Linux client only sends a black screen. It repackages the official client that ships on the key itself (nothing from Huawei is stored in this repo) and adds a small capture shim, a CLI and an Omarchy bar widget.
 
 > **No está afiliado a Huawei.** Huawei, IdeaShare e IdeaHub son marcas de Huawei Technologies Co., Ltd. Este repositorio **no contiene software de Huawei**: el programa oficial se toma, al compilar, del CD virtual que trae tu propia llave.
+
+<!-- TODO: añadir capturas reales en docs/ (no se pueden generar automáticamente):
+![Widget de Omarchy](docs/widget.png)
+![Proyección en el IdeaHub](docs/demo.gif)
+-->
 
 ## En resumen
 
@@ -85,6 +94,8 @@ Necesitas una distro basada en Arch, `base-devel` y la llave a mano.
 
    El `PKGBUILD` busca el archivo `com.huawei.ideasharekeyapp_7.06.1.01_x86_64.deb` en el CD de la llave o junto al `PKGBUILD`, y comprueba que sea exactamente la versión conocida (sha256). Si lo tienes en otro lugar: `IDEASHARE_DEB=/ruta/al.deb makepkg -si`.
 
+   > **¿Falla por la suma sha256?** Tu llave trae otra versión del `.deb` distinta de la 7.06.1.01, que es la única probada. No fuerces la instalación: abre un [issue](https://github.com/Jesus41844/ideashare-key-linux/issues) con el nombre del archivo y el resultado de `sha256sum` para poder revisar si es compatible.
+
 3. *(Opcional, Omarchy)* **Añade el widget** a la barra:
 
    ```bash
@@ -99,6 +110,8 @@ Para instalar un paquete ya compilado usa la ruta completa, por ejemplo `pkexec 
 
 ```bash
 ideashare                 # abre el programa (también: lanzador de apps → "IdeaShare Key")
+ideashare open            # igual que lo anterior
+ideashare toggle          # abre o cierra el programa
 ```
 
 Pulsa el botón de la llave para empezar o detener la proyección.
@@ -151,12 +164,21 @@ Clases CSS: `projecting`, `ready` e `idle`. Sin llave ni programa abierto, el m�
    - `Video.log`: no debería haber errores nuevos de `XGetImage failed`.
    - `MediaProServer.log`: `sendData` debe ser mayor que 0 mientras proyectas.
 
+### Otros problemas frecuentes
+
+| Síntoma | Qué revisar |
+|---|---|
+| `ideashare status` dice que la llave está en modo *instalador* (`12d1:f000`) | La llave aún no pasó a modo proyección (`12d1:f001`). Desconéctala, espera unos segundos y vuelve a conectarla. Si persiste, ejecuta `ideashare doctor` y adjunta su salida en un issue. |
+| El programa no ve la llave o da error de permisos USB | La regla udev usa `uaccess`, que solo vale para la **sesión activa** en el asiento local. Cierra y abre sesión (o reinicia) tras instalar, y comprueba que no estés conectado por SSH. |
+| `ideashare doctor` indica `unsupported` | Tu compositor no ofrece `wlr-screencopy` (GNOME y KDE Plasma en Wayland). Ver [Pendientes](#pendientes); mientras tanto, una sesión X11 usa la captura original. |
+
 ## Cambios respecto al `.deb` de Huawei
 
 - **Regla udev** con `TAG+="uaccess"`: la llave solo la puede usar el usuario con la sesión activa, en vez de `MODE="0666"` (cualquier usuario).
 - **Sin los scripts de instalación de Huawei**, que se ejecutan como root, recorren `/home` copiando y borrando `~/.config` de todos los usuarios y activan servicios para todos.
 - **Al desinstalar no se borra** tu configuración.
 - `setcap cap_dac_override+ep` se mantiene solo en `IdeaShareKeyAppRvrsCtl`, la pieza de Huawei que crea un ratón y una pantalla táctil virtuales para controlar la laptop desde el IdeaHub. Ese control inverso **no está probado en Wayland** y este proyecto no lo soporta.
+- **Sobre `LD_PRELOAD`:** el preload solo se carga en el proceso `IdeaShareKeyApp`, no en el sistema, y reemplaza una única función de captura. Aun así, el cliente de Huawei es software propietario que corre con tus permisos de usuario (y `RvrsCtl` con `cap_dac_override`): instálalo solo si confías en el `.deb` de tu llave.
 - La línea de `ideasharekeyapp.sh` que lanza el programa se sustituye por [`scripts/launch-wayland.sh`](scripts/launch-wayland.sh), que arranca el capturador y carga el preload. Ningún binario se modifica.
 
 ## Desarrollo
@@ -180,10 +202,15 @@ LD_PRELOAD=$PWD/capture/ideashare-preload.so /tmp/grab-test /tmp/con.ppm
 
 ## Pendientes
 
+- Publicar el paquete en el **AUR** para simplificar la instalación.
 - Captura por **xdg-desktop-portal + PipeWire** para KDE Plasma y GNOME en Wayland.
 - Empaquetar el `.deb` **arm64**.
 - Sin probar: compositores wlroots distintos de Hyprland, sesiones X11, y varias pantallas o escala ≠ 1 frente a un IdeaHub (solo se probaron con monitores virtuales).
 - Pantallas giradas: Hyprland ya entrega la imagen derecha, así que no se rota; en otros compositores podría salir girada. En Hyprland, cambiar **solo** la rotación mientras proyectas puede recortar la imagen hasta reconectar la pantalla.
+
+## Contribuir y reportar pruebas
+
+Sway, niri, river, labwc, Wayfire y las sesiones X11 siguen sin probarse. Si los usas, abre un [issue](https://github.com/Jesus41844/ideashare-key-linux/issues) con tu compositor y versión, el modelo de IdeaHub, la salida de `ideashare doctor` y si la imagen llegó bien: así los paso de 🟡 a ✅. Los pull requests son bienvenidos.
 
 ## Licencia
 
